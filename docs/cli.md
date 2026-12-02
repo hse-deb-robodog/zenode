@@ -19,7 +19,7 @@ Accepted by every command:
 
 | Option | Effect |
 |---|---|
-| `--config PATH` | Config file. Default `$ZENODE_CONFIG` or `./zenode.toml`. |
+| `--config PATH` | Config file. Default `$ZENODE_CONFIG` or `./zenode.toml` (plus sibling `<stem>.local.toml` if present). |
 | `--connect ENDPOINT` | Endpoint to dial, e.g. `tcp/192.168.4.100:7447`. Repeatable. |
 | `--mode {peer,client}` | Override the session mode. |
 | `-n, --namespace NAME` | Override the deployment namespace. |
@@ -244,5 +244,7 @@ zenode 0.1.0 doctor
   ✓ contract: 12 topics, 3 services
 ```
 
-Run it first when nodes cannot see each other. The multicast check usually
-explains it, and a firewall dropping UDP 7446 is the most common cause.
+Run it first when nodes cannot see each other. When a sibling local override
+file (such as `zenode.local.toml`) is active, `doctor` prints a `local config`
+line alongside `config file`. The multicast check usually explains connectivity
+issues, and a firewall dropping UDP 7446 is the most common cause.

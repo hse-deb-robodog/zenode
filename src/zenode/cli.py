@@ -34,7 +34,12 @@ import zenoh
 from pydantic import ValidationError
 
 from . import __version__
-from .config import TransportConfig, find_config_file, load_transport_config
+from .config import (
+    TransportConfig,
+    find_config_file,
+    find_local_config_file,
+    load_transport_config,
+)
 from .envelope import decode_envelope
 from .errors import ConfigError
 from .exporter import DEFAULT_STALE_AFTER, Registry, format_value, make_server
@@ -800,7 +805,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"zenode {__version__} doctor")
     try:
         config_file = find_config_file(args.config)
+        local_file = find_local_config_file(args.config)
         check("config file", True, str(config_file) if config_file else "none (defaults)")
+        if local_file is not None:
+            check("local config", True, str(local_file))
         transport = _transport_from_args(args)
         check(
             "transport",

@@ -32,7 +32,8 @@ Lowest to highest:
 
 1. Model defaults
 2. TOML file: `./zenode.toml`, or `$ZENODE_CONFIG`, or `run(config_path=…)`
-3. Environment variables
+3. Local override: sibling `<stem>.local<suffix>` (e.g. `zenode.local.toml`)
+4. Environment variables
 
 Environment names are derived from the section: `ZENODE_TRANSPORT__CONNECT`,
 `ZENODE_NAV__MAX_SPEED`, `ZENODE_GEOMETRY__WHEEL_RADIUS`. The double underscore
@@ -49,7 +50,39 @@ whose value looks like a number therefore needs JSON quotes:
 
 Keys may be written `max-speed` or `max_speed`; both resolve to the same field.
 Unknown keys in `[transport]` and `[node.*]` are rejected at load, whether they
-come from the file or the environment, so a typo fails at startup.
+come from the file, the local override, or the environment, so a typo fails at
+startup.
+
+## Local overrides
+
+Values that differ per machine — a developer's router address, a local serial
+port, a slower bench speed cap — belong in a git-ignored sibling file next to
+the main config rather than in committed `zenode.toml`:
+
+```toml
+# zenode.local.toml
+[transport]
+connect = ["tcp/192.168.1.50:7447"]
+```
+
+After resolving the main config file, zenode looks in the same directory for
+`<stem>.local<suffix>` (`zenode.toml` → `zenode.local.toml`, `rover.toml` →
+`rover.local.toml`). When no explicit config path or `$ZENODE_CONFIG` is set
+and `./zenode.toml` does not exist, `./zenode.local.toml` is still picked up
+over model defaults.
+
+If the local file exists, its sections are deep-merged over the main file
+before environment overrides are applied:
+
+- Nested tables merge recursively, so overriding one key leaves sibling keys
+  from the main file intact.
+- Scalars and lists replace the main file's value (setting `connect = []`
+  clears endpoints from `zenode.toml`).
+- Each node still validates only its own section, so a broken `[node.joy]` in
+  `zenode.local.toml` does not prevent `nav` from starting.
+
+Add `*.local.toml` to your repository's `.gitignore` so machine-specific
+overrides are never committed.
 
 ## Node configuration
 
@@ -189,7 +222,7 @@ it.
 zenode doctor
 ```
 
-Reports the config file in use, the resolved transport, whether a session
-opens, connectivity, whether multicast scouting works, live nodes, shared
-memory availability and the memlock limit. Run it first when a node cannot see
-another.
+Reports the config file (and any active local override), the resolved
+transport, whether a session opens, connectivity, whether multicast scouting
+works, live nodes, shared memory availability and the memlock limit. Run it
+first when a node cannot see another.

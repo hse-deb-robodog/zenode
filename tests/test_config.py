@@ -1,4 +1,4 @@
-"""Layered configuration: defaults < TOML file < environment.
+"""Layered configuration: defaults < TOML file < local TOML file < environment.
 
 The ``config_file`` fixture lives in conftest.py — the CLI tests load it too.
 """
@@ -6,7 +6,7 @@ The ``config_file`` fixture lives in conftest.py — the CLI tests load it too.
 import pytest
 from pydantic import Field
 
-from zenode import NodeConfig, TransportConfig
+from zenode import NodeConfig, TransportConfig, find_local_config_file
 from zenode.config import (
     ENV_CONFIG_PATH,
     _parse_env_value,
@@ -314,3 +314,150 @@ def test_the_transport_namespace_is_validated():
     TransportConfig(namespace="fleet/robot1")
     with pytest.raises(ValidationError, match="namespace"):
         TransportConfig(namespace="fleet/*")
+
+
+# ----------------------------------------------------------- local overrides
+
+
+def test_local_file_overrides_transport_and_preserves_untouched_keys(config_file):
+    local = config_file.with_name("zenode.local.toml")
+    local.write_text('[transport]\nconnect = ["tcp/192.168.1.50:7447"]\n')
+
+    transport = load_transport_config(config_file, env={})
+    assert transport.connect == ["tcp/192.168.1.50:7447"]  # list replaced, not appended
+    assert transport.mode == "client"  # untouched key from main file survives
+    assert transport.namespace == "robodog"
+
+
+def test_local_file_can_clear_a_list_from_main_file(config_file):
+    local = config_file.with_name("zenode.local.toml")
+    local.write_text("[transport]\nconnect = []\n")
+
+    transport = load_transport_config(config_file, env={})
+    assert transport.connect == []
+
+
+def test_local_file_overrides_node_and_shared_sections(geometry_file):
+    local = geometry_file.with_name("zenode.local.toml")
+    local.write_text("[geometry]\nwheel-radius = 0.052\n\n[node.motor]\nmax-speed = 0.4\n")
+
+    geometry = load_section(Geometry, "geometry", geometry_file, env={})
+    assert geometry.wheel_radius == 0.052
+    assert geometry.base_radius == 0.1625
+
+    class MotorConfig(NodeConfig):
+        max_speed: float = 0.0
+
+    motor = load_node_config(MotorConfig, "motor", geometry_file, env={})
+    assert motor.max_speed == 0.4
+
+
+def test_precedence_defaults_main_local_env(config_file):
+    local = config_file.with_name("zenode.local.toml")
+    local.write_text('[transport]\nconnect = ["tcp/192.168.1.50:7447"]\nhost = "laptop"\n')
+
+    transport = load_transport_config(
+        config_file,
+        env={"ZENODE_TRANSPORT__CONNECT": '["tcp/10.9.9.9:7447"]'},
+    )
+    assert transport.connect == ["tcp/10.9.9.9:7447"]  # env beats local
+    assert transport.host == "laptop"  # local beats default
+    assert transport.namespace == "robodog"  # main beats default
+    assert transport.timestamping is True  # model default
+
+
+def test_local_file_deep_merges_nested_tables_across_key_spellings(tmp_path):
+    """Kebab-case in main + snake_case in local must merge, not drop sibling keys."""
+
+    class PidGains(NodeConfig):
+        kp: float = 0.0
+        ki: float = 0.0
+        kd: float = 0.0
+
+    class ControllerConfig(NodeConfig):
+        pid_gains: PidGains = Field(default_factory=PidGains)
+
+    main = tmp_path / "zenode.toml"
+    main.write_text("[node.ctrl.pid-gains]\nkp = 1.0\nki = 0.2\n")
+    (tmp_path / "zenode.local.toml").write_text("[node.ctrl.pid_gains]\nkp = 2.5\nkd = 0.05\n")
+
+    cfg = load_node_config(ControllerConfig, "ctrl", main, env={})
+    assert cfg.pid_gains == PidGains(kp=2.5, ki=0.2, kd=0.05)
+
+
+def test_local_file_deep_merges_transport_overrides(tmp_path):
+    main = tmp_path / "zenode.toml"
+    main.write_text('[transport.overrides]\n"a/b" = 1\n"c/d" = 2\n')
+    (tmp_path / "zenode.local.toml").write_text('[transport.overrides]\n"c/d" = 9\n"e/f" = 3\n')
+
+    transport = load_transport_config(main, env={})
+    assert transport.overrides == {"a/b": 1, "c/d": 9, "e/f": 3}
+
+
+def test_local_sibling_uses_custom_config_stem_and_env_var(tmp_path):
+    main = tmp_path / "rover.toml"
+    main.write_text('[transport]\nnamespace = "rover"\nmode = "client"\n')
+    local = tmp_path / "rover.local.toml"
+    local.write_text('[transport]\nmode = "peer"\n')
+
+    assert find_local_config_file(main, env={}) == local
+    assert find_local_config_file(env={ENV_CONFIG_PATH: str(main)}) == local
+    assert load_transport_config(env={ENV_CONFIG_PATH: str(main)}).mode == "peer"
+
+
+def test_explicit_local_file_does_not_chain_into_double_local(tmp_path):
+    local = tmp_path / "zenode.local.toml"
+    local.write_text('[transport]\nhost = "bench"\n')
+    (tmp_path / "zenode.local.local.toml").write_text('[transport]\nhost = "wrong"\n')
+
+    assert find_local_config_file(local, env={}) is None
+    assert load_transport_config(local, env={}).host == "bench"
+
+
+def test_standalone_local_file_in_cwd_applies_over_defaults(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    local = tmp_path / "zenode.local.toml"
+    local.write_text('[transport]\nconnect = ["tcp/192.168.1.50:7447"]\n')
+
+    assert find_config_file(env={}) is None
+    assert find_local_config_file(env={}) == local.relative_to(tmp_path)
+    transport = load_transport_config(env={})
+    assert transport.connect == ["tcp/192.168.1.50:7447"]
+    assert transport.mode == "peer"
+
+
+@pytest.mark.usefixtures("no_ambient_config")
+def test_no_local_file_returns_none():
+    assert find_local_config_file(env={}) is None
+
+
+def test_empty_local_file_is_a_noop(config_file):
+    config_file.with_name("zenode.local.toml").write_text("")
+    transport = load_transport_config(config_file, env={})
+    assert transport.connect == ["tcp/10.0.0.1:7447"]
+
+
+def test_broken_other_section_in_local_file_does_not_affect_this_node(config_file):
+    config_file.with_name("zenode.local.toml").write_text(
+        "[node.joy]\nnot-a-real-field = 42\n\n[node.nav]\nmax-speed = 0.75\n"
+    )
+    cfg = load_node_config(NavConfig, "nav", config_file, env={})
+    assert cfg.max_speed == 0.75
+
+
+def test_unknown_key_in_local_file_is_rejected(config_file):
+    config_file.with_name("zenode.local.toml").write_text("[node.nav]\ntypo-key = 1\n")
+    with pytest.raises(ConfigError, match=r"invalid \[node\.nav\] configuration"):
+        load_node_config(NavConfig, "nav", config_file, env={})
+
+
+def test_invalid_toml_in_local_file_names_the_local_file(config_file):
+    config_file.with_name("zenode.local.toml").write_text("[transport\nmode = 'peer'")
+    with pytest.raises(ConfigError, match=r"invalid TOML.*zenode\.local\.toml"):
+        load_transport_config(config_file, env={})
+
+
+def test_non_table_section_in_local_file_is_rejected(config_file):
+    config_file.with_name("zenode.local.toml").write_text("transport = 3\n")
+    with pytest.raises(ConfigError, match=r"\[transport\] must be a table.*zenode\.local\.toml"):
+        load_transport_config(config_file, env={})
