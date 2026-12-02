@@ -873,6 +873,16 @@ def test_doctor_reports_active_local_config_override(
     local = Path(quiet_config).with_name("zenode.local.toml")
     local.write_text('[transport]\nnamespace = "bench"\n')
     monkeypatch.setattr("zenode.cli.list_nodes", MagicMock(return_value=set()))
+    # The exit code also folds in the host's memlock check; CI runners sit at
+    # 8 MiB, which fails it. Pin it so the assertion is about the override only.
+    if sys.platform != "win32":
+        import resource
+
+        monkeypatch.setattr(
+            resource,
+            "getrlimit",
+            lambda _r: (resource.RLIM_INFINITY, resource.RLIM_INFINITY),
+        )
     mock_session.info.routers_zid.return_value = []
     mock_session.info.peers_zid.return_value = []
 
