@@ -1,4 +1,4 @@
-"""Layered configuration: defaults < TOML file < environment variables.
+"""Layered configuration: defaults < TOML file < local TOML file < environment variables.
 
 Three concerns, loaded independently so a broken section for one node can
 never crash another:
@@ -18,7 +18,11 @@ parsed as JSON when possible, else taken as strings; comma-separated strings
 are accepted for list fields.
 
 The config file is found via (in order): an explicit path, ``$ZENODE_CONFIG``,
-or ``./zenode.toml``. A missing file is not an error — defaults apply.
+or ``./zenode.toml``. A sibling ``<stem>.local<suffix>`` file (for example
+``zenode.local.toml``) in the same directory, if present, is deep-merged over
+the main file before environment overrides are applied so per-machine settings
+can stay out of version control. A missing file is not an error — defaults
+apply.
 """
 
 from __future__ import annotations
@@ -130,6 +134,32 @@ def find_config_file(
     return default if default.is_file() else None
 
 
+def _sibling_local_path(config_path: Path) -> Path | None:
+    """Return the sibling ``<stem>.local<suffix>`` file if it exists on disk.
+
+    A path that is already a ``.local`` override (e.g. an explicit
+    ``--config zenode.local.toml``) does not chain into ``.local.local``.
+    """
+    if config_path.stem.endswith(".local") or config_path.suffix == ".local":
+        return None
+    candidate = config_path.with_name(f"{config_path.stem}.local{config_path.suffix}")
+    return candidate if candidate.is_file() else None
+
+
+def find_local_config_file(
+    path: str | Path | None = None, env: Mapping[str, str] | None = None
+) -> Path | None:
+    """Resolve the sibling local override file (e.g. ``zenode.local.toml``), if present.
+
+    Looks next to the resolved main config file for ``<stem>.local<suffix>``.
+    When no explicit ``path`` or ``$ZENODE_CONFIG`` is given and
+    ``./zenode.toml`` does not exist, still checks for ``./zenode.local.toml``
+    so per-machine overrides work over model defaults alone.
+    """
+    base = find_config_file(path, env)
+    return _sibling_local_path(base if base is not None else Path(DEFAULT_CONFIG_FILE))
+
+
 def _normalize_keys(data: Any) -> Any:
     """Recursively turn kebab-case dict keys into snake_case."""
     if isinstance(data, dict):
@@ -193,13 +223,18 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 def _validate_section(
     model: type[M],
-    raw_section: dict[str, Any],
+    base_section: dict[str, Any],
+    local_section: dict[str, Any],
     env_section: str,
     environ: Mapping[str, str],
     *,
     what: str,
 ) -> M:
-    data = _deep_merge(_normalize_keys(raw_section), _env_overrides(env_section, environ))
+    # Normalize each file's section before merging so kebab-case and snake_case
+    # spellings of the same key (including nested tables) collide and merge
+    # rather than shadowing each other.
+    merged_files = _deep_merge(_normalize_keys(base_section), _normalize_keys(local_section))
+    data = _deep_merge(merged_files, _env_overrides(env_section, environ))
     try:
         return model.model_validate(data)
     except ValidationError as e:
@@ -220,8 +255,8 @@ def _section_data(file: Path | None, section: str) -> dict[str, Any]:
             continue
         where = ".".join(parts[: depth + 1])
         if depth < len(parts) - 1:
-            raise ConfigError(f"[{where}] must be a table of tables")
-        raise ConfigError(f"[{where}] must be a table")
+            raise ConfigError(f"[{where}] must be a table of tables ({file})")
+        raise ConfigError(f"[{where}] must be a table ({file})")
     return data
 
 
@@ -244,15 +279,20 @@ def load_section(
 
         geometry = load_section(Geometry, "geometry")
 
-    Environment overrides use the last path segment
-    (``ZENODE_GEOMETRY__WHEEL_RADIUS``) unless ``env_section`` says otherwise.
-    A missing section is not an error — the model's defaults apply.
+    If a sibling local override file (``<stem>.local<suffix>``, e.g.
+    ``zenode.local.toml``) exists, its matching section is deep-merged over
+    the main file before environment overrides are applied. Environment
+    overrides use the last path segment (``ZENODE_GEOMETRY__WHEEL_RADIUS``)
+    unless ``env_section`` says otherwise. A missing section is not an error —
+    the model's defaults apply.
     """
     environ = os.environ if env is None else env
     file = find_config_file(path, environ)
-    raw = _section_data(file, section)
+    local_file = _sibling_local_path(file if file is not None else Path(DEFAULT_CONFIG_FILE))
+    base_raw = _section_data(file, section)
+    local_raw = _section_data(local_file, section)
     name = section.rsplit(".", 1)[-1] if env_section is None else env_section
-    return _validate_section(model, raw, name, environ, what=f"[{section}]")
+    return _validate_section(model, base_raw, local_raw, name, environ, what=f"[{section}]")
 
 
 def load_transport_config(
