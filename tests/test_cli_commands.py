@@ -865,6 +865,45 @@ def test_doctor_counts_what_the_contract_declares(
     assert "✓ contract: 2 topics, 1 services" in capsys.readouterr().out
 
 
+def test_doctor_reports_active_local_config_override(
+    cli_args, quiet_config, mock_session, monkeypatch, capsys
+):
+    from pathlib import Path
+
+    local = Path(quiet_config).with_name("zenode.local.toml")
+    local.write_text('[transport]\nnamespace = "bench"\n')
+    monkeypatch.setattr("zenode.cli.list_nodes", MagicMock(return_value=set()))
+    mock_session.info.routers_zid.return_value = []
+    mock_session.info.peers_zid.return_value = []
+
+    assert cmd_doctor(cli_args(config=quiet_config, timeout=1.0)) == 0
+    out = capsys.readouterr().out
+    assert f"✓ local config: {local}" in out
+    assert "namespace=bench" in out
+
+
+def test_doctor_omits_local_config_line_when_absent(
+    cli_args, quiet_config, mock_session, monkeypatch, capsys
+):
+    monkeypatch.setattr("zenode.cli.list_nodes", MagicMock(return_value=set()))
+    mock_session.info.routers_zid.return_value = []
+    mock_session.info.peers_zid.return_value = []
+
+    cmd_doctor(cli_args(config=quiet_config, timeout=1.0))
+    assert "local config" not in capsys.readouterr().out
+
+
+def test_doctor_stops_at_a_malformed_local_config(cli_args, quiet_config, capsys):
+    from pathlib import Path
+
+    Path(quiet_config).with_name("zenode.local.toml").write_text("[transport\n")
+    assert cmd_doctor(cli_args(config=quiet_config, timeout=1.0)) == 1
+    out = capsys.readouterr().out
+    assert "✗ configuration" in out
+    assert "zenode.local.toml" in out
+    assert "session open" not in out
+
+
 # ----------------------------------------------------------------------- main
 
 

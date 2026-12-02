@@ -61,10 +61,11 @@ def restore_sys_path() -> Iterator[None]:
 
 @pytest.fixture
 def no_ambient_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Neutralize config discovery: no ``$ZENODE_CONFIG``, no ``./zenode.toml``.
+    """Neutralize config discovery: no ``$ZENODE_CONFIG``, no ``./zenode[.local].toml``.
 
     The loaders fall back to the environment and the working directory, so a
-    developer's own ``zenode.toml`` would otherwise leak into assertions.
+    developer's own ``zenode.toml`` or ``zenode.local.toml`` would otherwise
+    leak into assertions.
     """
     monkeypatch.delenv("ZENODE_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
