@@ -28,7 +28,6 @@ apply.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import tomllib
 from collections.abc import Mapping
@@ -40,8 +39,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .errors import ConfigError, ContractError
 from .topic import validate_namespace
-
-logger = logging.getLogger(__name__)
 
 ENV_CONFIG_PATH = "ZENODE_CONFIG"
 DEFAULT_CONFIG_FILE = "zenode.toml"
@@ -83,24 +80,9 @@ class TransportConfig(NodeConfig):
     ``Topic(shm=True)`` actually avoids a copy; without it such a topic still
     publishes correctly, just through the normal path."""
     timestamping: bool = True
-    """Deprecated, and ignored: timestamping is always on.
-
-    zenode reads a message's publish time (``Envelope.ts_ns``) from zenoh's
-    HLC sample timestamp, and latched topics need it for zenoh-ext's cache, so
-    turning it off would silently disable ``max_age`` and the age statistics.
-    ``false`` logs a warning; the field is removed in 0.4 (#30), after which a
-    config that still sets it fails to load."""
-
-    @field_validator("timestamping")
-    @classmethod
-    def _timestamping_is_always_on(cls, value: bool) -> bool:
-        if not value:
-            logger.warning(
-                "[transport] timestamping = false is deprecated and ignored: zenode always "
-                "enables HLC timestamping, because publish time and max_age depend on it. "
-                "Remove the setting; it stops being accepted in 0.4"
-            )
-        return True
+    """HLC timestamps on published samples. Required for latched topics
+    (zenoh-ext's cache needs it); routers have it on by default, plain
+    peer/client sessions do not — so zenode enables it."""
 
     @field_validator("namespace")
     @classmethod
@@ -115,21 +97,7 @@ class TransportConfig(NodeConfig):
 
     overrides: dict[str, Any] = Field(default_factory=dict)
     """Escape hatch: raw zenoh config entries, inserted as JSON5 by path
-    (e.g. ``{"transport/link/tx/queue/congestion_control/wait_before_drop": 1000}``).
-
-    ``timestamping/enabled`` is refused: it is the one entry zenode itself
-    depends on (see :attr:`timestamping`)."""
-
-    @field_validator("overrides")
-    @classmethod
-    def _overrides_keep_timestamping(cls, value: dict[str, Any]) -> dict[str, Any]:
-        for path in value:
-            if path.strip("/") in ("timestamping", "timestamping/enabled"):
-                raise ValueError(
-                    f"override {path!r} is not allowed: zenode needs HLC timestamping on, "
-                    "because publish time and max_age are read from it"
-                )
-        return value
+    (e.g. ``{"transport/link/tx/queue/congestion_control/wait_before_drop": 1000}``)."""
 
     def to_zenoh_config(self) -> zenoh.Config:
         cfg = zenoh.Config()
@@ -139,7 +107,7 @@ class TransportConfig(NodeConfig):
         if self.listen:
             cfg.insert_json5("listen/endpoints", json.dumps(self.listen))
         cfg.insert_json5("scouting/multicast/enabled", json.dumps(self.multicast_scouting))
-        cfg.insert_json5("timestamping/enabled", "true")
+        cfg.insert_json5("timestamping/enabled", json.dumps(self.timestamping))
         cfg.insert_json5("transport/shared_memory/enabled", json.dumps(self.shared_memory))
         for path, value in self.overrides.items():
             cfg.insert_json5(path, json.dumps(value))

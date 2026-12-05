@@ -832,7 +832,6 @@ class Node:
             log=self.log,
             node_name=self.name,
             ring=self.__ring,
-            local_id=str(self.session.zid()),
         )
         if topic.latched:
             inner: Any = zext.declare_advanced_subscriber(

@@ -140,9 +140,8 @@ shape for a compliant spatial message.
 | Measurement | `Envelope.stamp_ns` | the producer | wall, synced | *When was this observed?* |
 | Local | none | the node | monotonic | *Has anything arrived at all?* (subscription `deadline`), timeouts, watchdogs |
 
-**Publish time** is zenoh's HLC sample timestamp, which zenode always enables
-and which the publishing session takes at `put()`. Services, which carry no
-HLC timestamp, use the time zenode writes into the attachment instead.
+**Publish time** is taken by the runtime at `put()` and travels in the
+attachment.
 
 **Measurement time** is when the data was captured: an L2 sweep is published
 around 200 ms after its first point was measured, and a replayed message keeps

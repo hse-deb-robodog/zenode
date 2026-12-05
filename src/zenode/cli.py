@@ -40,7 +40,7 @@ from .config import (
     find_local_config_file,
     load_transport_config,
 )
-from .envelope import decode_envelope, sample_time_ns
+from .envelope import decode_envelope
 from .errors import ConfigError
 from .exporter import DEFAULT_STALE_AFTER, Registry, format_value, make_server
 from .msgs.health import NodeHealth, health_key, health_pattern
@@ -247,9 +247,6 @@ def cmd_echo(args: argparse.Namespace) -> int:
     latched = [t for t in ([topic] if topic is not None else candidates) if t.latched]
     samples: queue.Queue[zenoh.Sample] = queue.Queue()
     session = _open_session(transport)
-    # Our own id on a sample's HLC stamp means it was stamped on arrival here,
-    # not by the publisher — see ``sample_time_ns``.
-    local_id = str(session.zid())
     if latched:
         history = max(t.history for t in latched)
         sub: Any = _declare_latched_subscriber(session, key, samples.put, max_samples=history)
@@ -274,10 +271,7 @@ def cmd_echo(args: argparse.Namespace) -> int:
             sample_key = str(sample.key_expr)
             if args.meta:
                 attachment = sample.attachment
-                env = decode_envelope(
-                    attachment.to_bytes() if attachment else None,
-                    hlc_ns=sample_time_ns(sample.timestamp, local_id),
-                )
+                env = decode_envelope(attachment.to_bytes() if attachment else None)
                 age = env.age_s()
                 delay = env.measurement_delay_s()
                 # Only when the producer stamped one: "?" on every line of

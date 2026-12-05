@@ -1,8 +1,7 @@
 import json
 import time
-from types import SimpleNamespace
 
-from zenode.envelope import Envelope, decode_envelope, encode_envelope, sample_time_ns
+from zenode.envelope import Envelope, decode_envelope, encode_envelope
 
 
 def test_roundtrip():
@@ -52,29 +51,3 @@ def test_a_malformed_measurement_time_is_dropped_not_fatal():
         env = decode_envelope(bad)
         assert env.stamp_ns is None
         assert env.ts_ns == 5
-
-
-# ------------------------------------------------------------ HLC publish time
-
-
-def test_the_hlc_timestamp_wins_over_the_attachment_t():
-    env = decode_envelope(encode_envelope("n", 1, 111), hlc_ns=222)
-    assert env.ts_ns == 222
-
-
-def test_the_attachment_t_is_the_fallback_without_an_hlc_timestamp():
-    """Services, timestamping-off senders and pre-0.3 senders all land here."""
-    assert decode_envelope(encode_envelope("n", 1, 111), hlc_ns=None).ts_ns == 111
-
-
-def test_a_plain_zenoh_publisher_still_gets_an_age_from_the_hlc():
-    """No attachment at all — a foreign publisher — but zenoh stamped it."""
-    for data in (None, b"not json", b"[1]"):
-        assert decode_envelope(data, "a/b", hlc_ns=222) == Envelope(ts_ns=222, key="a/b")
-
-
-def test_sample_time_ns_reads_the_hlc_and_degrades_without_one():
-    stamped = SimpleNamespace(get_time_as_ntp64=lambda: SimpleNamespace(as_nanos=lambda: 42))
-    assert sample_time_ns(stamped) == 42
-    assert sample_time_ns(None) is None
-    assert sample_time_ns(object()) is None  # unknown shape: degrade, don't crash

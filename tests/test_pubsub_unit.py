@@ -54,20 +54,13 @@ def zenoh_sample(
     attachment: bytes | None = None,
     kind=zenoh.SampleKind.PUT,
     key: str = "test/ping",
-    hlc_ns: int | None = None,
 ) -> Any:
     return SimpleNamespace(
         kind=kind,
         key_expr=key,
         payload=SimpleNamespace(to_bytes=lambda: payload),
         attachment=None if attachment is None else SimpleNamespace(to_bytes=lambda: attachment),
-        timestamp=None if hlc_ns is None else hlc_timestamp(hlc_ns),
     )
-
-
-def hlc_timestamp(ns: int) -> Any:
-    """The slice of ``zenoh.Timestamp`` that :func:`sample_time_ns` reads."""
-    return SimpleNamespace(get_time_as_ntp64=lambda: SimpleNamespace(as_nanos=lambda: ns))
 
 
 def make_subscription(handler, *, topic: Topic[Ping] = PING, **kwargs) -> Subscription[Ping]:
@@ -229,17 +222,6 @@ async def test_the_envelope_carries_the_concrete_key_a_wildcard_matched():
     assert seen[0].key == "sensors/lidar/temp"
 
 
-async def test_the_hlc_sample_timestamp_is_the_publish_time():
-    """zenoh stamped it on the publishing session; that beats the attachment's ``t``."""
-    sub = make_subscription(print)
-    hlc = time.time_ns()
-    attachment = encode_envelope("talker", 1, hlc - 5_000_000_000)
-    sub._zenoh_callback(zenoh_sample(b'{"value":1}', attachment, hlc_ns=hlc))
-    await asyncio.sleep(0)
-    _, envelope = await sub._next()
-    assert envelope.ts_ns == hlc
-
-
 async def test_the_measurement_delay_is_observed_on_arrival_even_when_stale():
     """It is the producer's delay; a stale drop on this side must not hide it."""
     sub = make_subscription(print, topic=Topic("test/ping", Ping, max_age=0.1))
@@ -265,10 +247,10 @@ async def test_the_envelope_is_decoded_once_per_sample(monkeypatch: pytest.Monke
     calls = 0
     real = pubsub.decode_envelope
 
-    def counting(data: bytes | None, key: str | None = None, hlc_ns: int | None = None) -> Envelope:
+    def counting(data: bytes | None, key: str | None = None) -> Envelope:
         nonlocal calls
         calls += 1
-        return real(data, key, hlc_ns)
+        return real(data, key)
 
     monkeypatch.setattr(pubsub, "decode_envelope", counting)
     received: list[Ping] = []

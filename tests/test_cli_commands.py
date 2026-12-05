@@ -540,7 +540,6 @@ def echo_sample(payload: bytes, attachment: bytes | None = None, key: str = "tes
         key_expr=key,
         payload=SimpleNamespace(to_bytes=lambda: payload),
         attachment=None if attachment is None else SimpleNamespace(to_bytes=lambda: attachment),
-        timestamp=None,
     )
 
 

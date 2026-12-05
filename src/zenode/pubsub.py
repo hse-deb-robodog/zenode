@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 import zenoh
 
 from . import otel
-from .envelope import Envelope, decode_envelope, encode_envelope, sample_time_ns
+from .envelope import Envelope, decode_envelope, encode_envelope
 from .errors import ContractError
 from .metrics import Latency
 from .shm import ShmPool
@@ -325,7 +325,6 @@ class Subscription(Generic[T]):
         log: logging.Logger = logger,
         node_name: str = "",
         ring: TraceRing | None = None,
-        local_id: str | None = None,
     ) -> None:
         if mode not in ("queue", "latest"):
             raise ValueError(f"unknown subscription mode {mode!r}")
@@ -350,9 +349,6 @@ class Subscription(Generic[T]):
         self.key = key
         self._node_name = node_name
         self._ring = ring
-        # This session's zenoh id: an HLC timestamp carrying it was stamped
-        # here, on arrival, not by the publisher (see ``sample_time_ns``).
-        self._local_id = local_id
         self._handler = handler
         self._handler_arity = _handler_arity(handler)
         self._handler_is_coro = inspect.iscoroutinefunction(handler)
@@ -416,25 +412,18 @@ class Subscription(Generic[T]):
         attachment_bytes = attachment.to_bytes() if attachment is not None else None
         # Copied out here like the payload: the sample must not cross threads.
         key = str(sample.key_expr)
-        hlc_ns = sample_time_ns(sample.timestamp, self._local_id)
         with contextlib.suppress(RuntimeError):  # loop already closed (shutdown race)
-            self._loop.call_soon_threadsafe(self._push, payload, attachment_bytes, key, hlc_ns)
+            self._loop.call_soon_threadsafe(self._push, payload, attachment_bytes, key)
 
     # -- loop side -------------------------------------------------------------
 
-    def _push(
-        self,
-        payload: bytes,
-        attachment: bytes | None,
-        key: str | None = None,
-        hlc_ns: int | None = None,
-    ) -> None:
+    def _push(self, payload: bytes, attachment: bytes | None, key: str | None = None) -> None:
         if self._closed:
             return
         self.received += 1
         # Decoded once, here, on the loop side: the queue carries the envelope
         # so ``_consume`` never re-parses the attachment.
-        envelope = decode_envelope(attachment, key, hlc_ns)
+        envelope = decode_envelope(attachment, key)
         # Observed on arrival, stale or not: it is the producer's delay, which
         # nothing on this side changes, and a stale drop must not hide it.
         delay = envelope.measurement_delay_s()
