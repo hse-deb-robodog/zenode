@@ -1,3 +1,4 @@
+import json
 import time
 
 from zenode.envelope import Envelope, decode_envelope, encode_envelope
@@ -27,3 +28,26 @@ def test_received_key_survives_a_missing_or_malformed_attachment():
     assert decode_envelope(None, "a/b").key == "a/b"
     assert decode_envelope(b"not json", "a/b").key == "a/b"
     assert decode_envelope(encode_envelope("n", 1, 0), "a/b").key == "a/b"
+
+
+# ------------------------------------------------------------ measurement time
+
+
+def test_measurement_time_roundtrips_and_gives_the_producer_delay():
+    env = decode_envelope(encode_envelope("lidar", 1, 2_000_000_000, stamp_ns=1_800_000_000))
+    assert env.stamp_ns == 1_800_000_000
+    assert env.measurement_delay_s() == 0.2
+
+
+def test_measurement_time_is_only_on_the_wire_when_given():
+    """Every message pays for the attachment, so an absent stamp costs no bytes."""
+    assert "m" not in json.loads(encode_envelope("n", 1, 0))
+    assert decode_envelope(encode_envelope("n", 1, 0)).stamp_ns is None
+    assert decode_envelope(encode_envelope("n", 1, 0)).measurement_delay_s() is None
+
+
+def test_a_malformed_measurement_time_is_dropped_not_fatal():
+    for bad in (b'{"t": 5, "m": "x"}', b'{"t": 5, "m": 1.5}', b'{"t": 5, "m": true}'):
+        env = decode_envelope(bad)
+        assert env.stamp_ns is None
+        assert env.ts_ns == 5

@@ -1,9 +1,18 @@
 """Per-message delivery metadata, carried in zenoh attachments.
 
 Payloads stay clean (plain JSON / binary, readable by any zenoh tool); the
-runtime's metadata — sender node, sequence number, publish timestamp, and an
-optional W3C ``traceparent`` — travels alongside as a compact JSON attachment.
-Consumers that don't know zenode simply ignore it.
+runtime's metadata — sender node, sequence number, publish timestamp, an
+optional measurement timestamp, and an optional W3C ``traceparent`` — travels
+alongside as a compact JSON attachment. Consumers that don't know zenode simply
+ignore it.
+
+Two times, two owners. **Publish time** (``ts_ns``) is stamped by the runtime
+at ``put()``. **Measurement time** (``stamp_ns``) is when the data was
+*captured*, and only the producer knows it: a lidar sweep is published long
+after its first point was measured, and a replayed message keeps its original
+capture time while being published again. It is never written into zenoh's
+own sample timestamp, because zenoh orders and consolidates samples by that —
+a backdated value would corrupt latched caches.
 """
 
 from __future__ import annotations
@@ -20,6 +29,12 @@ class Envelope:
     node: str | None = None
     seq: int | None = None
     ts_ns: int | None = None
+    """Publish time, wall-clock ns since the Unix epoch."""
+    stamp_ns: int | None = None
+    """Measurement time, wall-clock ns since the Unix epoch, when the producer
+    gave one (``Publisher.put(value, stamp_ns=...)``). ``None`` means the
+    producer did not say, not that the data is timeless: fall back to
+    ``ts_ns`` if an approximation is acceptable."""
     traceparent: str | None = None
     key: str | None = None
     """The concrete key the sample arrived on, namespace included.
@@ -42,14 +57,34 @@ class Envelope:
         now = time.time_ns() if now_ns is None else now_ns
         return (now - self.ts_ns) / 1e9
 
+    def measurement_delay_s(self) -> float | None:
+        """Seconds from measurement to publish: ``ts_ns - stamp_ns``.
 
-def encode_envelope(node: str, seq: int, ts_ns: int, traceparent: str | None = None) -> bytes:
+        The producer's own processing and buffering time. Both stamps normally
+        come from the sending host, so unlike :meth:`age_s` this needs no clock
+        sync between machines. ``None`` unless both are known.
+        """
+        if self.ts_ns is None or self.stamp_ns is None:
+            return None
+        return (self.ts_ns - self.stamp_ns) / 1e9
+
+
+def encode_envelope(
+    node: str,
+    seq: int,
+    ts_ns: int,
+    traceparent: str | None = None,
+    stamp_ns: int | None = None,
+) -> bytes:
     """Pack delivery metadata for a zenoh attachment.
 
     Keys are single letters and separators are tight: this rides along with
-    *every* message, so the bytes are worth counting.
+    *every* message, so the bytes are worth counting. ``m`` is written only
+    when a measurement time was given.
     """
     data: dict[str, str | int] = {"n": node, "s": seq, "t": ts_ns}
+    if stamp_ns is not None:
+        data["m"] = stamp_ns
     if traceparent is not None:
         data["tp"] = traceparent
     return json.dumps(data, separators=(",", ":")).encode()
@@ -72,11 +107,18 @@ def decode_envelope(data: bytes | None, key: str | None = None) -> Envelope:
     node = raw.get("n")
     seq = raw.get("s")
     ts_ns = raw.get("t")
+    stamp_ns = raw.get("m")
     traceparent = raw.get("tp")
     return Envelope(
         node=node if isinstance(node, str) else None,
         seq=seq if isinstance(seq, int) else None,
-        ts_ns=ts_ns if isinstance(ts_ns, int) else None,
+        ts_ns=ts_ns if _is_int(ts_ns) else None,
+        stamp_ns=stamp_ns if _is_int(stamp_ns) else None,
         traceparent=traceparent if isinstance(traceparent, str) else None,
         key=key,
     )
+
+
+def _is_int(value: object) -> bool:
+    # ``bool`` is an ``int`` subclass, and ``true`` is not a timestamp.
+    return isinstance(value, int) and not isinstance(value, bool)

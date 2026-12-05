@@ -142,10 +142,13 @@ async def on_pose(self, msg: OdometryState, env: Envelope) -> None: ...
 Sync and async handlers are both accepted. All handlers run on the node's event
 loop, never on a zenoh thread.
 
-`Envelope` carries the delivery metadata: `node` (the sender), `seq`, `ts_ns`,
-`traceparent`, and `age_s()`. It also carries `key`, the concrete key the
-sample arrived on with the namespace included, which is how a handler on a
-[wildcard topic](contracts.md#wildcard-keys) tells its sources apart.
+`Envelope` carries the delivery metadata: `node` (the sender), `seq`, `ts_ns`
+(publish time), `stamp_ns` (measurement time, if the producer gave one),
+`traceparent`, `age_s()` and `measurement_delay_s()`. It also carries `key`, the
+concrete key the sample arrived on with the namespace included, which is how a
+handler on a [wildcard topic](contracts.md#wildcard-keys) tells its sources
+apart. The [conventions](conventions.md#4-time-and-provenance) explain which
+time to use for what.
 
 A handler that raises is logged and counted as `handler_errors`, and the
 subscription continues, so one bad message cannot take a node down.
@@ -386,8 +389,20 @@ development, where a stray instance silently doubles every message.
 self.cmd.put(Twist(linear=Vector3(x=0.5)))
 ```
 
-`put()` is thread-safe. `matching` reports whether any subscriber currently
-matches, so expensive payloads can be skipped:
+`put()` is thread-safe. When the data was captured noticeably earlier than it
+is published, pass the capture time as wall-clock nanoseconds:
+
+```python
+scan = self.lidar.read()          # the sweep started ~200 ms ago
+self.scan.put(scan.points, stamp_ns=scan.start_ns)
+```
+
+Receivers read it as `Envelope.stamp_ns`. It must come from `time.time_ns()` or
+a hardware clock converted to the Unix epoch, never `time.monotonic_ns()`; see
+the [conventions](conventions.md#4-time-and-provenance).
+
+`matching` reports whether any subscriber currently matches, so expensive
+payloads can be skipped:
 
 ```python
 if self.frames.matching:

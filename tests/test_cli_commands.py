@@ -621,6 +621,23 @@ def test_echo_meta_shows_sender_and_sequence(echo_args, mock_session, scripted_q
 
 
 @pytest.mark.usefixtures("no_ambient_config", "isolated_registry")
+def test_echo_meta_shows_the_measurement_delay_only_when_stamped(
+    echo_args, mock_session, scripted_queue, capsys
+):
+    now = time.time_ns()
+    scripted_queue(
+        [
+            echo_sample(b"{}", encode_envelope("lidar", 1, now, stamp_ns=now - 200_000_000)),
+            echo_sample(b"{}", encode_envelope("lidar", 2, now)),
+        ]
+    )
+    cmd_echo(echo_args("test/ping", meta=True, raw=True))
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("--")]
+    assert "measured=200.0ms" in lines[0]
+    assert "measured" not in lines[1]
+
+
+@pytest.mark.usefixtures("no_ambient_config", "isolated_registry")
 def test_echo_meta_copes_with_a_foreign_publisher(echo_args, mock_session, scripted_queue, capsys):
     """Plain zenoh publishers attach nothing; show '?' rather than crashing."""
     scripted_queue([echo_sample(b"{}", key="foreign/key")])

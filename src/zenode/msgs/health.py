@@ -89,6 +89,13 @@ class NodeHealth(BaseModel):
     Measures the network plus this node's queue; relies on synchronized
     clocks between machines, as :meth:`~zenode.Envelope.age_s` does."""
     age_max_ms: float = 0.0
+    measurement_delay_mean_ms: float = 0.0
+    """Measurement-to-publish delay (``ts_ns - stamp_ns``) of received
+    messages that carry a measurement time, averaged by message count. The
+    *producer's* processing and buffering time, seen from this node; ``0.0``
+    when nothing received was stamped. Both stamps come from the sending host,
+    so unlike ``age_*`` this needs no clock sync between machines."""
+    measurement_delay_max_ms: float = 0.0
     handler_mean_ms: float = 0.0
     """Time spent inside handlers — subscription and service alike."""
     handler_max_ms: float = 0.0
@@ -203,6 +210,18 @@ RUNTIME_MEASURES: tuple[MeasureDescriptor, ...] = (
         id="age_max_ms",
         unit="ms",
         description="Publish-to-dequeue delay, worst case over the last heartbeat interval.",
+    ),
+    MeasureDescriptor(
+        id="measurement_delay_mean_ms",
+        unit="ms",
+        description="Measurement-to-publish delay of stamped messages received, "
+        "mean over the last heartbeat interval.",
+    ),
+    MeasureDescriptor(
+        id="measurement_delay_max_ms",
+        unit="ms",
+        description="Measurement-to-publish delay of stamped messages received, "
+        "worst case over the last heartbeat interval.",
     ),
     MeasureDescriptor(
         id="handler_mean_ms",

@@ -130,6 +130,24 @@ async def test_health_reports_transport_age():
 
 
 @pytest.mark.integration
+async def test_health_reports_the_producers_measurement_delay():
+    class Stamped(Node):
+        name = "stamped"
+        health_interval = 0.15
+
+        @subscribe(SLOW)
+        async def on_ping(self, msg: Ping) -> None:
+            pass
+
+    async with harness() as h:
+        out = h.collect(Topic("node/stamped/health", NodeHealth))
+        await h.start_node(Stamped)
+        h.publisher(SLOW).put(Ping(n=1), stamp_ns=time.time_ns() - 80_000_000)
+        health = await _next_health(out, lambda h: h.received > 0)
+        assert 80.0 <= health.measurement_delay_max_ms < 1000.0
+
+
+@pytest.mark.integration
 async def test_service_handler_time_reaches_health():
     class Server(Node):
         name = "svc"

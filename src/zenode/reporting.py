@@ -93,6 +93,7 @@ class SubscriptionLike(Protocol):
     deadline_misses: int
     queue_peak: int
     age: Latency
+    measurement_delay: Latency
     handler_time: Latency
 
 
@@ -201,6 +202,7 @@ class Reporter:
             self.publish_info()
         for sub in self._sources.subscriptions:
             sub.age.reset()
+            sub.measurement_delay.reset()
             sub.handler_time.reset()
             sub.queue_peak = 0
         for server in self._sources.servers:
@@ -231,6 +233,7 @@ class Reporter:
         sampling (a raising measurement is counted; see :meth:`_sample`)."""
         s = self._sources
         age_mean_ms, age_max_ms = summarize(sub.age for sub in s.subscriptions)
+        delay_mean_ms, delay_max_ms = summarize(sub.measurement_delay for sub in s.subscriptions)
         handler_mean_ms, handler_max_ms = summarize(
             [sub.handler_time for sub in s.subscriptions]
             + [server.handler_time for server in s.servers]
@@ -261,6 +264,8 @@ class Reporter:
             queue_max_depth=max((sub.queue_peak for sub in s.subscriptions), default=0),
             age_mean_ms=age_mean_ms,
             age_max_ms=age_max_ms,
+            measurement_delay_mean_ms=delay_mean_ms,
+            measurement_delay_max_ms=delay_max_ms,
             handler_mean_ms=handler_mean_ms,
             handler_max_ms=handler_max_ms,
             measures=measures,

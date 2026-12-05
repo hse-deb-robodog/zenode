@@ -369,3 +369,38 @@ async def test_teardown_cancels_a_pending_deadline(caplog: pytest.LogCaptureFixt
 
         assert sub.deadline_misses == 1  # the timer stopped with the node
         assert not any("never received" in r.message for r in caplog.records)
+
+
+# ------------------------------------------------------------ measurement time
+
+
+@pytest.mark.integration
+async def test_measurement_time_reaches_the_handler_next_to_publish_time():
+    """``stamp_ns`` travels as given; ``ts_ns`` is still the runtime's own, taken at put()."""
+    async with harness() as h:
+        out = h.collect(PING)
+        await asyncio.sleep(0.2)
+        captured = time.time_ns() - 150_000_000
+        before = time.time_ns()
+        h.publisher(PING).put(Ping(value=1), stamp_ns=captured)
+        await out.next()
+        env = out.envelopes[0]
+        assert env.stamp_ns == captured
+        assert env.ts_ns is not None and before <= env.ts_ns <= time.time_ns()
+        delay = env.measurement_delay_s()
+        assert delay is not None and 0.14 < delay < 1.0
+
+
+@pytest.mark.integration
+async def test_a_latched_late_joiner_sees_the_original_measurement_time():
+    """The cache replays the sample as published: both stamps survive, neither is re-taken."""
+    async with harness() as h:
+        captured = time.time_ns() - 100_000_000
+        h.publisher(LATCHED).put(Ping(value=7), stamp_ns=captured)
+        published = time.time_ns()
+        await asyncio.sleep(0.5)
+        out = h.collect(LATCHED)
+        assert await out.next() == Ping(value=7)
+        env = out.envelopes[0]
+        assert env.stamp_ns == captured
+        assert env.ts_ns is not None and env.ts_ns <= published

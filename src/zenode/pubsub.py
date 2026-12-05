@@ -58,6 +58,11 @@ STALE_LOG_INTERVAL = 10.0
 SILENCE_LOG_INTERVAL = 10.0
 """Seconds between "still silent" warnings — the first one is immediate."""
 
+WALL_CLOCK_FLOOR_NS = 1_000_000_000_000_000_000
+"""2001-09-09 in Unix-epoch ns. A ``stamp_ns`` below it is almost certainly
+``time.monotonic_ns()`` (time since boot), which means nothing on another
+host — the mistake #28 started from."""
+
 Handler = Callable[..., Any]
 """``(msg) -> None | Awaitable`` or ``(msg, envelope) -> None | Awaitable``."""
 
@@ -117,6 +122,7 @@ class Publisher(Generic[T]):
         self._seq = itertools.count(1)
         self.sent = 0
         self.errors = 0
+        self._warned_monotonic_stamp = False
 
         self._matching_hooks: list[MatchingHook] = []
         self._matching_state = False
@@ -124,7 +130,19 @@ class Publisher(Generic[T]):
         self._matching_loop: asyncio.AbstractEventLoop | None = None
         self._matching_tasks: set[asyncio.Task[None]] = set()
 
-    def put(self, value: T) -> None:
+    def put(self, value: T, *, stamp_ns: int | None = None) -> None:
+        """Publish ``value``.
+
+        ``stamp_ns`` is the measurement time: when the data was captured, as
+        wall-clock ns since the Unix epoch (``time.time_ns()``, or a hardware
+        timestamp converted to that epoch). Receivers read it as
+        :attr:`Envelope.stamp_ns`. Pass it when capture and publish are
+        meaningfully apart — a sensor sweep, a frame that went through a
+        pipeline, a replayed message. Never pass ``time.monotonic_ns()``: it
+        counts from boot and cannot be compared across machines.
+        """
+        if stamp_ns is not None:
+            self._check_stamp(stamp_ns)
         seq = next(self._seq)
         # Resolve the trace before doing any work: a root topic decides here,
         # once, whether this message is sampled, and an untraced topic outside a
@@ -133,7 +151,7 @@ class Publisher(Generic[T]):
         root = parent is None
         if root:
             if not self.topic.trace:
-                self._publish(value, seq, None)
+                self._publish(value, seq, None, stamp_ns)
                 return
             parent = root_traceparent(self.topic.trace_ratio)
         with otel.producer_span(self.key, self._node_name, seq, parent, root=root):
@@ -142,10 +160,30 @@ class Publisher(Generic[T]):
             # trace id, and `parent` is only the fallback when none is recording.
             traceparent = outgoing_traceparent(parent)
             with using_trace(traceparent):
-                self._publish(value, seq, traceparent)
+                self._publish(value, seq, traceparent, stamp_ns)
 
-    def _publish(self, value: T, seq: int, traceparent: str | None) -> None:
-        attachment = encode_envelope(self._node_name, seq, time.time_ns(), traceparent)
+    def _check_stamp(self, stamp_ns: int) -> None:
+        # A wrong type is a programming error at the call site, so it raises
+        # here rather than going out as a field every receiver discards.
+        if not isinstance(stamp_ns, int) or isinstance(stamp_ns, bool):
+            raise TypeError(f"stamp_ns must be int nanoseconds, got {type(stamp_ns).__name__}")
+        if stamp_ns < WALL_CLOCK_FLOOR_NS and not self._warned_monotonic_stamp:
+            # Once per publisher: the value still goes out, because the
+            # producer may have a reason, but a monotonic stamp is the usual
+            # cause and it fails silently on every other host.
+            self._warned_monotonic_stamp = True
+            self._log.warning(
+                "stamp_ns=%d on %s is before 2001 — is it time.monotonic_ns()? Measurement "
+                "time must be wall clock (time.time_ns()) to compare across machines",
+                stamp_ns,
+                self.key,
+                extra={"key": self.key},
+            )
+
+    def _publish(
+        self, value: T, seq: int, traceparent: str | None, stamp_ns: int | None = None
+    ) -> None:
+        attachment = encode_envelope(self._node_name, seq, time.time_ns(), traceparent, stamp_ns)
         payload: Any = self.topic.codec.encode(value)
         if self._pool is not None:
             # None means shared memory was unavailable for this message; the
@@ -329,6 +367,7 @@ class Subscription(Generic[T]):
         self.stale = 0
         self.errors = 0
         self.age = Latency()
+        self.measurement_delay = Latency()
         self.handler_time = Latency()
         self.queue_peak = 0
         # ``stale`` is the public total; the two stages keep their own
@@ -385,6 +424,11 @@ class Subscription(Generic[T]):
         # Decoded once, here, on the loop side: the queue carries the envelope
         # so ``_consume`` never re-parses the attachment.
         envelope = decode_envelope(attachment, key)
+        # Observed on arrival, stale or not: it is the producer's delay, which
+        # nothing on this side changes, and a stale drop must not hide it.
+        delay = envelope.measurement_delay_s()
+        if delay is not None:
+            self.measurement_delay.observe(delay)
         age = envelope.age_s()
         if age is not None and self._is_stale(age):
             self._drop_stale_on_arrival(age)

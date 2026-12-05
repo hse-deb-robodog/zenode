@@ -57,6 +57,7 @@ class _FakeSubscription:
         self.deadline_misses = 0
         self.queue_peak = 0
         self.age = Latency()
+        self.measurement_delay = Latency()
         self.handler_time = Latency()
 
 
@@ -229,6 +230,8 @@ def test_latencies_are_summarized_and_the_beat_resets_the_window():
     sub = _FakeSubscription(STATE, "state/x")
     sub.age.observe(0.010)
     sub.age.observe(0.030)
+    sub.measurement_delay.observe(0.100)
+    sub.measurement_delay.observe(0.200)
     sub.handler_time.observe(0.002)
     sub.queue_peak = 5
     srv = _FakeServer(SUM, "svc/sum")
@@ -241,9 +244,11 @@ def test_latencies_are_summarized_and_the_beat_resets_the_window():
 
     health = put_health.sent[0]
     assert (health.age_mean_ms, health.age_max_ms) == (20.0, 30.0)
+    assert (health.measurement_delay_mean_ms, health.measurement_delay_max_ms) == (150.0, 200.0)
     assert (health.handler_mean_ms, health.handler_max_ms) == (3.0, 4.0)
     assert health.queue_max_depth == 5
     assert sub.age.count == 0
+    assert sub.measurement_delay.count == 0
     assert sub.handler_time.count == 0
     assert srv.handler_time.count == 0
     assert sub.queue_peak == 0

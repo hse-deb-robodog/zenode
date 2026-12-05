@@ -222,6 +222,17 @@ async def test_the_envelope_carries_the_concrete_key_a_wildcard_matched():
     assert seen[0].key == "sensors/lidar/temp"
 
 
+async def test_the_measurement_delay_is_observed_on_arrival_even_when_stale():
+    """It is the producer's delay; a stale drop on this side must not hide it."""
+    sub = make_subscription(print, topic=Topic("test/ping", Ping, max_age=0.1))
+    published = time.time_ns() - 1_000_000_000  # stale on arrival
+    sub._push(b"{}", encode_envelope("lidar", 1, published, stamp_ns=published - 50_000_000))
+    sub._push(b"{}", encode_envelope("lidar", 2, time.time_ns()))  # unstamped: not observed
+    assert sub.stale == 1
+    assert sub.measurement_delay.count == 1
+    assert sub.measurement_delay.max_s == pytest.approx(0.05)
+
+
 async def test_a_foreign_sample_still_reports_its_key():
     """No attachment means no sender metadata, but the key is zenoh's, not the sender's."""
     sub = make_subscription(print)
@@ -670,6 +681,38 @@ def test_put_identifies_the_sending_node():
     pub, inner = make_publisher()
     pub.put(Ping())
     assert decode_envelope(inner.puts[0][1]).node == "talker"
+
+
+def test_put_carries_the_measurement_time_when_given():
+    from zenode.envelope import decode_envelope
+
+    pub, inner = make_publisher()
+    captured = time.time_ns() - 200_000_000
+    pub.put(Ping(), stamp_ns=captured)
+    pub.put(Ping())
+    assert decode_envelope(inner.puts[0][1]).stamp_ns == captured
+    assert decode_envelope(inner.puts[1][1]).stamp_ns is None
+
+
+@pytest.mark.parametrize("bad", [1.5, "now", True])
+def test_put_rejects_a_stamp_that_is_not_int_nanoseconds(bad: Any):
+    """A caller bug, so it raises at the call site instead of being lost on the wire."""
+    pub, inner = make_publisher()
+    with pytest.raises(TypeError, match="stamp_ns"):
+        pub.put(Ping(), stamp_ns=bad)
+    assert inner.puts == []
+
+
+def test_a_monotonic_looking_stamp_is_warned_about_once(caplog: pytest.LogCaptureFixture):
+    """``time.monotonic_ns()`` counts from boot; on another host it means nothing."""
+    pub, inner = make_publisher()
+    with caplog.at_level(logging.WARNING, logger="zenode.pubsub"):
+        pub.put(Ping(), stamp_ns=time.monotonic_ns())
+        pub.put(Ping(), stamp_ns=time.monotonic_ns())
+        pub.put(Ping(), stamp_ns=time.time_ns())
+    warnings = [r for r in caplog.records if "monotonic" in r.message]
+    assert len(warnings) == 1
+    assert len(inner.puts) == 3  # still published: the producer may have a reason
 
 
 def test_undeclare_reaches_zenoh():

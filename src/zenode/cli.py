@@ -273,9 +273,14 @@ def cmd_echo(args: argparse.Namespace) -> int:
                 attachment = sample.attachment
                 env = decode_envelope(attachment.to_bytes() if attachment else None)
                 age = env.age_s()
+                delay = env.measurement_delay_s()
+                # Only when the producer stamped one: "?" on every line of
+                # every topic that never will would be noise.
+                measured = f" measured={delay * 1000:.1f}ms" if delay is not None else ""
                 print(
                     f"-- from={env.node or '?'} seq={env.seq if env.seq is not None else '?'} "
-                    f"age={f'{age * 1000:.1f}ms' if age is not None else '?'} key={sample_key}"
+                    f"age={f'{age * 1000:.1f}ms' if age is not None else '?'}{measured} "
+                    f"key={sample_key}"
                 )
             elif wildcard:
                 # Without the key, two sensors' readings are indistinguishable.
