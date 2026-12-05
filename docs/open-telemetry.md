@@ -174,7 +174,7 @@ Discards are reported as `NodeHealth.logs_dropped` and flagged by
 | Traffic    | `sent`, `received`                                                      |
 | Errors     | `handler_errors`, `deadline_misses`                                     |
 | Saturation | `dropped`, `stale`, `timer_overruns`, `queue_max_depth`, `logs_dropped`, `shm_fallbacks` |
-| Latency    | `age_mean_ms`, `age_max_ms`, `handler_mean_ms`, `handler_max_ms`        |
+| Latency    | `age_mean_ms`, `age_max_ms`, `measurement_delay_mean_ms`, `measurement_delay_max_ms`, `handler_mean_ms`, `handler_max_ms` |
 | Resources  | `cpu_percent`, `rss_bytes`                                              |
 | Application| `measures`; see *Application metrics* below                            |
 
@@ -186,7 +186,9 @@ appears as a label on every `zenode_node_*` series and as the `host.name`
 resource attribute on the OTLP path.
 
 `age_*` measures publish-to-dequeue delay and depends on synchronised clocks
-between machines. Counters are cumulative since node start; latencies and
+between machines. `measurement_delay_*` is the producer's delay from capture to
+publish, over received messages that carry a `stamp_ns`. It is `0` when none
+did, and needs no clock sync because both times come from the sending host. Counters are cumulative since node start; latencies and
 `queue_max_depth` cover the interval since the previous heartbeat.
 `cpu_percent` is expressed as a percentage of one core. `cpu_percent` and
 `rss_bytes` are `None` where `/proc` is unavailable.

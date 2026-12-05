@@ -188,6 +188,20 @@ GAUGES: tuple[Metric, ...] = (
         "s",
     ),
     _row(
+        "measurement_delay_mean_seconds",
+        "measurement_delay_mean_ms",
+        lambda h: h.measurement_delay_mean_ms / 1000.0,
+        "zenode.node.measurement_delay_mean",
+        "s",
+    ),
+    _row(
+        "measurement_delay_max_seconds",
+        "measurement_delay_max_ms",
+        lambda h: h.measurement_delay_max_ms / 1000.0,
+        "zenode.node.measurement_delay_max",
+        "s",
+    ),
+    _row(
         "handler_duration_mean_seconds",
         "handler_mean_ms",
         lambda h: h.handler_mean_ms / 1000.0,

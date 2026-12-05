@@ -3,8 +3,10 @@
 The ``config_file`` fixture lives in conftest.py — the CLI tests load it too.
 """
 
+import logging
+
 import pytest
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from zenode import NodeConfig, TransportConfig, find_local_config_file
 from zenode.config import (
@@ -272,10 +274,37 @@ def test_dashed_node_names_map_to_underscored_env_vars():
 
 
 def test_zenoh_config_carries_listen_and_timestamping():
-    transport = TransportConfig(listen=["tcp/0.0.0.0:7447"], timestamping=False)
+    transport = TransportConfig(listen=["tcp/0.0.0.0:7447"])
     cfg = transport.to_zenoh_config()
     assert '"tcp/0.0.0.0:7447"' in cfg.get_json("listen/endpoints")
-    assert cfg.get_json("timestamping/enabled") == "false"
+    assert cfg.get_json("timestamping/enabled") == "true"
+
+
+def test_timestamping_false_is_deprecated_and_ignored(caplog: pytest.LogCaptureFixture):
+    """Publish time is read from the HLC, so turning it off would silently disable max_age."""
+    with caplog.at_level(logging.WARNING, logger="zenode.config"):
+        transport = TransportConfig(timestamping=False)
+    assert transport.timestamping is True
+    assert transport.to_zenoh_config().get_json("timestamping/enabled") == "true"
+    assert any("deprecated" in r.message for r in caplog.records)
+
+
+def test_timestamping_true_stays_quiet(caplog: pytest.LogCaptureFixture):
+    """Existing configs that spell out the default must not start warning."""
+    with caplog.at_level(logging.WARNING, logger="zenode.config"):
+        TransportConfig(timestamping=True)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("path", ["timestamping/enabled", "/timestamping/enabled", "timestamping"])
+def test_overrides_cannot_turn_timestamping_off(path: str):
+    with pytest.raises(ValidationError, match="timestamping"):
+        TransportConfig(overrides={path: False})
+
+
+def test_other_timestamping_overrides_still_pass():
+    """Only the on/off switch is zenode's; zenoh's other timestamping knobs are not."""
+    TransportConfig(overrides={"timestamping/drop_future_timestamp": True})
 
 
 # -------------------------------------------------------------------- host

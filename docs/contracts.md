@@ -80,7 +80,7 @@ wildcard topic and `safety.py` subscribes to all of them at once.
 **`latched`** keeps the last value available to subscribers that join later.
 Use it for state that changes occasionally and is always needed, such as a
 battery level, a map version, or a mode. It requires HLC timestamping, which
-zenode enables by default.
+zenode always enables.
 
 **`max_age`** drops samples older than a threshold. It compares the *sender's*
 wall clock against the receiver's, so it requires synchronised clocks

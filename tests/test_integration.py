@@ -1,10 +1,13 @@
 """End-to-end tests over a real in-process zenoh session (no router needed)."""
 
 import asyncio
+import json
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
+import zenoh
 from pydantic import BaseModel
 
 from zenode import (
@@ -22,6 +25,7 @@ from zenode import (
 from zenode.envelope import encode_envelope
 from zenode.msgs import NodeHealth, NodeInfo, info_key
 from zenode.presence import list_nodes_async
+from zenode.pubsub import Subscription
 from zenode.testing import harness
 
 pytestmark = pytest.mark.integration  # every test here stands up a real session
@@ -122,14 +126,70 @@ async def test_max_age_drops_stale_samples():
         received: list[Ping] = []
         sub = h.subscribe(STALE, received.append)
         await asyncio.sleep(0.1)
+        # A sender whose clock is 10 s behind: both its HLC stamp and its `t`
+        # are in the past. The HLC is what is read, so it must be backdated too.
+        past = datetime.now(UTC) - timedelta(seconds=10)
         old = encode_envelope("past", 1, time.time_ns() - 10_000_000_000)
-        h.session.put(STALE.resolve(""), Ping(value=1).model_dump_json().encode(), attachment=old)
+        h.session.put(
+            STALE.resolve(""),
+            Ping(value=1).model_dump_json().encode(),
+            attachment=old,
+            timestamp=zenoh.Timestamp(past, h.session.new_timestamp().get_id()),
+        )
         h.publisher(STALE).put(Ping(value=2))
         deadline = time.monotonic() + 2.0
         while not received and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
         assert received == [Ping(value=2)]
         assert sub.stale == 1
+
+
+@pytest.mark.integration
+async def test_max_age_falls_back_to_t_when_the_sender_did_not_stamp():
+    """A sender with timestamping off gets stamped on *arrival* by the receiver.
+
+    That stamp is arrival time; read as publish time it would make the stale
+    message look fresh. The receiver's own id on it is how it is recognized
+    and skipped in favour of ``t``. Two raw sessions over loopback TCP, because
+    the in-process harness session has no listener to dial.
+    """
+
+    def config(timestamping: bool, **endpoints: list[str]) -> zenoh.Config:
+        cfg = zenoh.Config()
+        cfg.insert_json5("timestamping/enabled", json.dumps(timestamping))
+        cfg.insert_json5("scouting/multicast/enabled", "false")
+        for kind, value in endpoints.items():
+            cfg.insert_json5(f"{kind}/endpoints", json.dumps(value))
+        return cfg
+
+    endpoint = "tcp/127.0.0.1:17451"
+    receiver = await asyncio.to_thread(zenoh.open, config(True, listen=[endpoint]))
+    sender = await asyncio.to_thread(zenoh.open, config(False, connect=[endpoint]))
+    received: list[Ping] = []
+    sub = Subscription(
+        STALE,
+        STALE.key,
+        received.append,
+        asyncio.get_running_loop(),
+        local_id=str(receiver.zid()),
+    )
+    inner = receiver.declare_subscriber(STALE.key, sub._zenoh_callback)
+    sub._attach(inner, asyncio.create_task(sub._consume()))
+    try:
+        await asyncio.sleep(0.5)
+        old = encode_envelope("past", 1, time.time_ns() - 10_000_000_000)
+        sender.put(STALE.key, Ping(value=1).model_dump_json().encode(), attachment=old)
+        fresh = encode_envelope("now", 2, time.time_ns())
+        sender.put(STALE.key, Ping(value=2).model_dump_json().encode(), attachment=fresh)
+        deadline = time.monotonic() + 2.0
+        while not received and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert received == [Ping(value=2)]
+        assert sub.stale == 1
+    finally:
+        await sub.stop()
+        await asyncio.to_thread(sender.close)
+        await asyncio.to_thread(receiver.close)
 
 
 async def test_latest_mode_keeps_newest():
@@ -369,3 +429,38 @@ async def test_teardown_cancels_a_pending_deadline(caplog: pytest.LogCaptureFixt
 
         assert sub.deadline_misses == 1  # the timer stopped with the node
         assert not any("never received" in r.message for r in caplog.records)
+
+
+# ------------------------------------------------------------ measurement time
+
+
+@pytest.mark.integration
+async def test_measurement_time_and_hlc_publish_time_reach_the_handler():
+    """``stamp_ns`` travels as given; ``ts_ns`` is zenoh's HLC stamp, taken at put()."""
+    async with harness() as h:
+        out = h.collect(PING)
+        await asyncio.sleep(0.2)
+        captured = time.time_ns() - 150_000_000
+        before = time.time_ns()
+        h.publisher(PING).put(Ping(value=1), stamp_ns=captured)
+        await out.next()
+        env = out.envelopes[0]
+        assert env.stamp_ns == captured
+        assert env.ts_ns is not None and before <= env.ts_ns <= time.time_ns()
+        delay = env.measurement_delay_s()
+        assert delay is not None and 0.14 < delay < 1.0
+
+
+@pytest.mark.integration
+async def test_a_latched_late_joiner_sees_the_original_measurement_time():
+    """The cache replays the sample as published: both stamps survive, neither is re-taken."""
+    async with harness() as h:
+        captured = time.time_ns() - 100_000_000
+        h.publisher(LATCHED).put(Ping(value=7), stamp_ns=captured)
+        published = time.time_ns()
+        await asyncio.sleep(0.5)
+        out = h.collect(LATCHED)
+        assert await out.next() == Ping(value=7)
+        env = out.envelopes[0]
+        assert env.stamp_ns == captured
+        assert env.ts_ns is not None and env.ts_ns <= published

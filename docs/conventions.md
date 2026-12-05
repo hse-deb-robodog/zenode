@@ -116,34 +116,72 @@ transforms is the application's job.
 Time and provenance live in the `Envelope`. The spatial frame lives in the
 payload.
 
-`Envelope` already carries `node` (sender), `seq`, `ts_ns` (publish time), and
-`traceparent`. A message therefore does not carry a ROS-style `Header`:
+`Envelope` carries `node` (sender), `seq`, `ts_ns` (publish time), `stamp_ns`
+(measurement time, when the producer gives one) and `traceparent`. A message
+therefore does not carry a ROS-style `Header`:
 
-- No `stamp` field. Use `Envelope.ts_ns` / `Envelope.age_s()`.
+- No `stamp` field. Pass measurement time as `put(msg, stamp_ns=...)`; it
+  arrives as `Envelope.stamp_ns`.
 - No `seq` field. Use `Envelope.seq`.
 - Do carry `frame_id` when the payload is spatial. The transport cannot
   know it.
 
-Two timestamps that can disagree are a debugging trap, and a payload `stamp`
-eventually will disagree: a message constructed once and published twice
-already does. `Transform` is the reference shape for a compliant spatial
-message.
+Measurement time goes in the envelope rather than the payload so that it works
+for every codec, raw image bytes included, and so the runtime can read it
+without knowing message types: that is how `zenode echo --meta` and the
+`measurement_delay_*` heartbeat fields see it. `Transform` is the reference
+shape for a compliant spatial message.
 
-The exception is a payload whose timestamp is *not* its publish time:
-a measurement captured at t₀ and published at t₁ after processing. Then a
-payload field is correct, and it must be named for what it is
-(`captured_ts_ns`), never `stamp`.
+### Three times
 
-Two clocks, two purposes:
+| Time | Field | Set by | Clock | Answers |
+|---|---|---|---|---|
+| Publish | `Envelope.ts_ns` | the runtime, at `put()` | wall, synced | *Is this message too old to act on?* (`age_s()`, `Topic.max_age`) |
+| Measurement | `Envelope.stamp_ns` | the producer | wall, synced | *When was this observed?* |
+| Local | none | the node | monotonic | *Has anything arrived at all?* (subscription `deadline`), timeouts, watchdogs |
 
-| | Clock | Used by | Breaks when |
-|---|---|---|---|
-| `Envelope.ts_ns`, `age_s()`, `Topic.max_age` | wall (`time.time_ns`) | *Is this message too old to act on?* | hosts are not NTP-synced |
-| Subscription `deadline` | monotonic (`loop.time`) | *Has anything arrived at all?* | never |
+**Publish time** is zenoh's HLC sample timestamp, which zenode always enables
+and which the publishing session takes at `put()`. Services, which carry no
+HLC timestamp, use the time zenode writes into the attachment instead.
 
-Wall clock is unavoidable for cross-host age, because a monotonic clock is
-meaningless between machines. Anything measurable locally uses monotonic. See
-`subscription-deadlines.md`.
+**Measurement time** is when the data was captured: an L2 sweep is published
+around 200 ms after its first point was measured, and a replayed message keeps
+its original capture time while being published again. Only the producer knows
+it, so `stamp_ns` is `None` unless the producer passed one. It must be **wall
+clock**, nanoseconds since the Unix epoch (`time.time_ns()`, or a hardware
+timestamp converted to that epoch). Never use `time.monotonic_ns()`: it counts
+from boot and means nothing on another machine. zenode warns once per publisher
+when a stamp looks like one. `ts_ns − stamp_ns` is the producer's processing
+delay (`Envelope.measurement_delay_s()`).
+
+zenode never writes measurement time into zenoh's own timestamp. zenoh orders
+and consolidates samples by it, so a backdated or replayed value would corrupt
+latched caches.
+
+**Local time** is the monotonic clock. Use it for anything measured on one
+machine, since it never needs synchronisation. See
+[Silence detection](nodes.md#silence-detection).
+
+### Clock synchronisation
+
+Publish and measurement times are compared across machines, so hosts must be
+synchronised (NTP or PTP). Without that, `max_age` drops everything from a host
+whose clock is behind. Without internet access, let one machine serve time on
+the LAN with chrony:
+
+```text
+# /etc/chrony/chrony.conf on the time server
+local stratum 10
+allow 192.168.1.0/24
+
+# on every other host
+server 192.168.1.10 iburst
+makestep 1 3        # step the clock only during the first three updates, i.e. at boot
+```
+
+After boot the clients only slew, so time never jumps backwards while the stack
+runs. Start the stack after `chronyc waitsync`, so no node publishes before
+its clock is set.
 
 ## 5. Key naming
 
@@ -274,7 +312,7 @@ For a new message in `zenode.msgs`:
 - [ ] Has a convention worth standardizing (§6), not just common
 - [ ] SI units; no `*_deg`, no percent (§1)
 - [ ] Right-handed; FLU body / ENU world; quaternions xyzw (§2)
-- [ ] `frame_id` present if spatial; no `stamp`, no `seq`, no `Header` (§4)
+- [ ] `frame_id` present if spatial; no `stamp`, no `seq`, no `Header`: measurement time goes in `stamp_ns` (§4)
 - [ ] No covariance unless a consumer exists
 - [ ] All fields defaulted
 - [ ] Module docstring asserts compliance

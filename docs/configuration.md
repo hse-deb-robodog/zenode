@@ -138,7 +138,6 @@ namespace = "robodog"
 host = "jetson"               # deployment label; defaults to socket.gethostname()
 multicast_scouting = true
 shared_memory = false
-timestamping = true
 ```
 
 | Field | Default | Effect |
@@ -150,10 +149,15 @@ timestamping = true
 | `host` | `""` | The machine a node reports running on. Empty means `socket.gethostname()`. |
 | `multicast_scouting` | `true` | Automatic discovery on a LAN. |
 | `shared_memory` | `false` | See [Shared memory](shared-memory.md). |
-| `timestamping` | `true` | HLC timestamps; required for latched topics. |
 | `overrides` | `{}` | Raw zenoh config entries, inserted by path. |
 
-`overrides` is the escape hatch for anything zenode does not model:
+`timestamping` is deprecated. zenode always enables zenoh's HLC timestamps,
+because a message's publish time is read from them and latched topics need
+them. `timestamping = false` is ignored with a warning, and the field is
+removed in 0.4.
+
+`overrides` is the escape hatch for anything zenode does not model.
+`timestamping/enabled` is refused there for the same reason:
 
 ```toml
 [transport.overrides]

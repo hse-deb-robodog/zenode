@@ -540,6 +540,7 @@ def echo_sample(payload: bytes, attachment: bytes | None = None, key: str = "tes
         key_expr=key,
         payload=SimpleNamespace(to_bytes=lambda: payload),
         attachment=None if attachment is None else SimpleNamespace(to_bytes=lambda: attachment),
+        timestamp=None,
     )
 
 
@@ -618,6 +619,23 @@ def test_echo_meta_shows_sender_and_sequence(echo_args, mock_session, scripted_q
     assert "from=talker" in out
     assert "seq=7" in out
     assert "key=test/ping" in out
+
+
+@pytest.mark.usefixtures("no_ambient_config", "isolated_registry")
+def test_echo_meta_shows_the_measurement_delay_only_when_stamped(
+    echo_args, mock_session, scripted_queue, capsys
+):
+    now = time.time_ns()
+    scripted_queue(
+        [
+            echo_sample(b"{}", encode_envelope("lidar", 1, now, stamp_ns=now - 200_000_000)),
+            echo_sample(b"{}", encode_envelope("lidar", 2, now)),
+        ]
+    )
+    cmd_echo(echo_args("test/ping", meta=True, raw=True))
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("--")]
+    assert "measured=200.0ms" in lines[0]
+    assert "measured" not in lines[1]
 
 
 @pytest.mark.usefixtures("no_ambient_config", "isolated_registry")
